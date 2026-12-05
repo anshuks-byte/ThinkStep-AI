@@ -1,9 +1,12 @@
-const RAW_API_URL =
+const RAW_API_URL = (
   import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE_URL ||
-  'http://localhost:5001';
+  'http://localhost:5001'
+).trim();
 
-export const API_BASE_URL = RAW_API_URL.replace(/\/+$/, '');
+export const API_BASE_URL = RAW_API_URL
+  .replace(/\/+$/, '')
+  .replace(/\/api$/i, '');
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'UNKNOWN_ERROR', isNetworkError = false, isTimeout = false } = {}) {
@@ -65,17 +68,17 @@ async function requestJson(path, { method = 'GET', body, timeoutMs = 25000 } = {
 }
 
 export function fetchHealth() {
-  return requestJson('/api/health', { timeoutMs: 45000 });
+  return requestJson('/api/health', { timeoutMs: 65000 });
 }
 
 export function fetchConcept() {
-  return requestJson('/api/concept', { timeoutMs: 45000 });
+  return requestJson('/api/concept', { timeoutMs: 65000 });
 }
 
 export function startSession() {
   return requestJson('/api/session/start', {
     method: 'POST',
-    timeoutMs: 45000,
+    timeoutMs: 65000,
   });
 }
 

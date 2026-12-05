@@ -37,7 +37,9 @@ function buildTestApp(envOverrides = {}, { enableRateLimit = false, geminiCaller
 
 describe('Security, Middleware & Validation', () => {
   it('sets Helmet security headers and rejects disallowed CORS origins', async () => {
-    const { app } = buildTestApp();
+    const { app } = buildTestApp({
+      CLIENT_URL: 'http://localhost:5173/, https://*.vercel.app/',
+    });
 
     const allowedRes = await request(app)
       .get('/api/health')
@@ -46,6 +48,14 @@ describe('Security, Middleware & Validation', () => {
     expect(allowedRes.headers['x-content-type-options']).toBe('nosniff');
     expect(allowedRes.headers['x-powered-by']).toBeUndefined();
     expect(allowedRes.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+
+    const vercelPreviewRes = await request(app)
+      .get('/api/health')
+      .set('Origin', 'https://thinkstep-ai-preview.vercel.app');
+    expect(vercelPreviewRes.status).toBe(200);
+    expect(vercelPreviewRes.headers['access-control-allow-origin']).toBe(
+      'https://thinkstep-ai-preview.vercel.app'
+    );
 
     const blockedRes = await request(app)
       .get('/api/health')

@@ -58,7 +58,7 @@ export function getEnvConfig(env = process.env) {
 
   const allowedOrigins = (env.CLIENT_URL || 'http://localhost:5173')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
   return {
