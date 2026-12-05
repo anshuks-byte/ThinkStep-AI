@@ -46,31 +46,31 @@ export function ArrayDisplay({
 
             if (isFound) {
               cellStyle =
-                'border-[#16A34A] bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 ring-1 ring-[#16A34A]';
+                'border-[#16A34A] bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 ring-2 ring-[#16A34A] scale-[1.04] shadow-xs';
               stateLabel = 'FOUND';
             } else if (isMid) {
               cellStyle =
-                'border-[#4F46E5] bg-[#4F46E5] text-white shadow-xs';
+                'border-[#4F46E5] bg-[#4F46E5] text-white scale-[1.04] shadow-sm';
               stateLabel = 'MID';
             } else if (isDiscarded) {
               cellStyle =
-                'border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500';
-              stateLabel = 'OUT';
+                'border-dashed border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 opacity-60 scale-[0.97]';
+              stateLabel = 'DISCARDED';
             } else {
               cellStyle =
                 'border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-[#0F172A] dark:text-indigo-100';
-              stateLabel = 'IN';
+              stateLabel = 'ACTIVE';
             }
           }
 
           return (
             <div key={index} role="listitem" className="flex flex-col items-center gap-1 min-w-0">
               {isVisualizer && (
-                <div className="min-h-4 flex flex-wrap items-center justify-center gap-0.5">
+                <div className="min-h-4 flex flex-wrap items-center justify-center gap-0.5 transition-all duration-300 motion-reduce:transition-none">
                   {pointerTags.map((tag) => (
                     <span
                       key={tag}
-                      className={`rounded px-1 py-px text-[9px] font-mono font-semibold leading-tight ${
+                      className={`rounded px-1 py-px text-[9px] font-mono font-semibold leading-tight transition-colors duration-300 motion-reduce:transition-none ${
                         tag === 'MID'
                           ? 'bg-[#4F46E5] text-white'
                           : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
@@ -83,7 +83,7 @@ export function ArrayDisplay({
               )}
 
               <div
-                className={`flex w-full items-center justify-center rounded-lg border font-mono font-semibold transition-colors ${
+                className={`flex w-full items-center justify-center rounded-lg border font-mono font-semibold transition-all duration-300 motion-reduce:transition-none ${
                   compact ? 'h-9 text-xs sm:h-10 sm:text-sm' : 'h-10 text-xs sm:h-11 sm:text-sm'
                 } ${cellStyle}`}
               >

@@ -10,8 +10,8 @@ export function createTutorController({ config, tutoringEngine }) {
         model: config.geminiModel,
         openrouterModel: config.openrouterModel,
         providerOrder: config.providerOrder,
-        geminiKeysConfigured: config.geminiApiKeys.length,
-        openrouterKeysConfigured: config.openrouterApiKeys.length,
+        geminiConfigured: config.isGeminiConfigured,
+        openrouterConfigured: config.isOpenRouterConfigured,
         timestamp: new Date().toISOString(),
       });
     },

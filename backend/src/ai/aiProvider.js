@@ -1,7 +1,7 @@
 import { callGeminiTutor, GeminiProviderError } from './geminiProvider.js';
 import { callOpenRouterTutor, OpenRouterProviderError } from './openrouterProvider.js';
 import { runFallbackTutor } from './fallbackProvider.js';
-import { KeyRotator } from './keyRotator.js';
+import { ProviderCircuitBreaker } from './providerBreaker.js';
 import { buildTutorPrompt } from '../prompts/tutorPrompt.js';
 
 export class ProviderConfigurationError extends Error {
@@ -17,88 +17,67 @@ export function createAiProvider({
   config,
   geminiCaller = callGeminiTutor,
   openrouterCaller = callOpenRouterTutor,
+  breaker = new ProviderCircuitBreaker({
+    providers: config.providerOrder || ['gemini', 'openrouter'],
+    defaultCooldownMs: config.providerCooldownMs ?? config.keyCooldownMs ?? 60000,
+    transientCooldownMs: config.transientCooldownMs ?? 30000,
+    failureThreshold: config.circuitFailureThreshold ?? 2,
+  }),
 } = {}) {
-  const geminiKeys =
-    Array.isArray(config.geminiApiKeys) && config.geminiApiKeys.length > 0
-      ? config.geminiApiKeys
-      : config.geminiApiKey
-        ? [config.geminiApiKey]
-        : [];
-
-  const openrouterKeys =
-    Array.isArray(config.openrouterApiKeys) && config.openrouterApiKeys.length > 0
-      ? config.openrouterApiKeys
-      : config.openrouterApiKey
-        ? [config.openrouterApiKey]
-        : [];
-
-  const rotators = {
-    gemini: new KeyRotator(geminiKeys),
-    openrouter: new KeyRotator(openrouterKeys),
-  };
-
   const providerOrder =
     Array.isArray(config.providerOrder) && config.providerOrder.length > 0
       ? config.providerOrder
       : ['gemini', 'openrouter'];
 
-  const cooldownMs = config.keyCooldownMs ?? 60000;
+  const providerKeys = {
+    gemini: config.geminiApiKey || null,
+    openrouter: config.openrouterApiKey || null,
+  };
 
-  async function tryProviderKeys(providerName, { systemInstruction, userInputPrompt }) {
-    const rotator = rotators[providerName];
-    if (!rotator || rotator.size() === 0) {
+  async function tryProvider(providerName, { systemInstruction, userInputPrompt }) {
+    const apiKey = providerKeys[providerName];
+    if (!apiKey) {
       return { ok: false, reason: 'AI_NOT_CONFIGURED' };
     }
 
-    const order = rotator.getRotationOrder();
-    if (order.length === 0) {
-      return { ok: false, reason: 'AI_QUOTA_EXCEEDED' };
+    if (!breaker.canAttempt(providerName)) {
+      return { ok: false, reason: 'AI_CIRCUIT_OPEN' };
     }
 
-    let lastReason = 'AI_SERVICE_ERROR';
+    try {
+      const aiData =
+        providerName === 'gemini'
+          ? await geminiCaller({
+              apiKey,
+              model: config.geminiModel,
+              systemInstruction,
+              userInputPrompt,
+              timeoutMs: config.geminiTimeoutMs,
+            })
+          : await openrouterCaller({
+              apiKey,
+              model: config.openrouterModel,
+              systemInstruction,
+              userInputPrompt,
+              timeoutMs: config.openrouterTimeoutMs ?? 25000,
+              referer: config.allowedOrigins?.[0] || 'http://localhost:5173',
+            });
 
-    for (const keyIndex of order) {
-      const apiKey = rotator.getKeyAt(keyIndex);
-      try {
-        const aiData =
-          providerName === 'gemini'
-            ? await geminiCaller({
-                apiKey,
-                model: config.geminiModel,
-                systemInstruction,
-                userInputPrompt,
-                timeoutMs: config.geminiTimeoutMs,
-              })
-            : await openrouterCaller({
-                apiKey,
-                model: config.openrouterModel,
-                systemInstruction,
-                userInputPrompt,
-                timeoutMs: config.openrouterTimeoutMs ?? config.geminiTimeoutMs ?? 25000,
-                referer: config.allowedOrigins?.[0] || 'http://localhost:5173',
-              });
+      breaker.recordSuccess(providerName);
+      return {
+        ok: true,
+        data: aiData,
+        provider: providerName,
+      };
+    } catch (error) {
+      const isKnown =
+        error instanceof GeminiProviderError || error instanceof OpenRouterProviderError;
+      const code = isKnown ? error.code : 'AI_SERVICE_ERROR';
+      const retryAfterMs = isKnown ? error.retryAfterMs ?? null : null;
 
-        return {
-          ok: true,
-          data: aiData,
-          provider: providerName,
-        };
-      } catch (error) {
-        const code =
-          error instanceof GeminiProviderError || error instanceof OpenRouterProviderError
-            ? error.code
-            : 'AI_SERVICE_ERROR';
-        lastReason = code;
-
-        if (code === 'AI_QUOTA_EXCEEDED') {
-          rotator.markCooldown(keyIndex, cooldownMs);
-        } else if (code === 'AI_AUTH_ERROR') {
-          rotator.markCooldown(keyIndex, Math.max(cooldownMs, 5 * 60 * 1000));
-        }
-      }
+      breaker.recordFailure(providerName, { code, retryAfterMs });
+      return { ok: false, reason: code };
     }
-
-    return { ok: false, reason: lastReason };
   }
 
   return {
@@ -109,8 +88,8 @@ export function createAiProvider({
         retryConstraint,
       });
 
-      const hasAnyKey = rotators.gemini.size() > 0 || rotators.openrouter.size() > 0;
-      if (!hasAnyKey) {
+      const hasAnyProvider = Boolean(providerKeys.gemini || providerKeys.openrouter);
+      if (!hasAnyProvider) {
         if (config.nodeEnv === 'production') {
           throw new ProviderConfigurationError(
             'No AI provider API keys are configured for production use.'
@@ -128,7 +107,7 @@ export function createAiProvider({
 
       let lastReason = 'AI_SERVICE_ERROR';
       for (const providerName of providerOrder) {
-        const attempt = await tryProviderKeys(providerName, {
+        const attempt = await tryProvider(providerName, {
           systemInstruction,
           userInputPrompt,
         });
@@ -155,11 +134,8 @@ export function createAiProvider({
       };
     },
 
-    getRotationStats() {
-      return {
-        gemini: rotators.gemini.getStats(),
-        openrouter: rotators.openrouter.getStats(),
-      };
+    getProviderStatus() {
+      return breaker.getStatus();
     },
   };
 }

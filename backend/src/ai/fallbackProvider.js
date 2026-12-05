@@ -182,6 +182,18 @@ function buildTargetedHint({ hintNumber, analysis }) {
       : '[Fallback Tutor - Hint 2] Because array[mid] has already been ruled out, exclude mid from the next range: set low = mid + 1 when target > array[mid], and high = mid - 1 when target < array[mid].';
   }
 
+  if (misconceptions.some((m) => m.includes('midpoint calculation'))) {
+    return hintNumber === 1
+      ? '[Fallback Tutor - Hint 1] Double-check your midpoint formula: mid should be the integer floor of (low + high) / 2.'
+      : '[Fallback Tutor - Hint 2] Compute mid = floor((low + high) / 2) at each step—for example, floor((0 + 8) / 2) = 4 on the first split—before comparing array[mid] with 31.';
+  }
+
+  if (misconceptions.some((m) => m.includes('inspected-element count'))) {
+    return hintNumber === 1
+      ? '[Fallback Tutor - Hint 1] Recount how many middle elements array[mid] are actually inspected from the first split until target 31 is found.'
+      : '[Fallback Tutor - Hint 2] Count one inspected middle element per Binary Search iteration (including the iteration where array[mid] equals 31) and verify your total matches your trace.';
+  }
+
   if (!gaps.hasInitialBounds) {
     return hintNumber === 1
       ? '[Fallback Tutor - Hint 1] Start at the beginning of the trace: using 0-based indexing on this 9-element array, what are your initial low and high indices and your first mid?'

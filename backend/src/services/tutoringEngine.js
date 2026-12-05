@@ -75,14 +75,26 @@ export function hasUnauthorizedLeak(message, responseType) {
   return false;
 }
 
+function formatLabel(raw) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) {
+    return '';
+  }
+  if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(trimmed)) {
+    const words = trimmed.replace(/_/g, ' ');
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+  return trimmed;
+}
+
 function mergeUniqueStrings(existing, incoming) {
   const seen = new Set(existing);
   const merged = [...existing];
   for (const item of incoming || []) {
-    const trimmed = typeof item === 'string' ? item.trim() : '';
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      merged.push(trimmed);
+    const formatted = formatLabel(item);
+    if (formatted && !seen.has(formatted)) {
+      seen.add(formatted);
+      merged.push(formatted);
     }
   }
   return merged;

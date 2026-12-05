@@ -1,12 +1,14 @@
 import { aiResponseSchema } from '../prompts/tutorPrompt.js';
+import { parseRetryAfterMs } from './providerBreaker.js';
 
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
 export class OpenRouterProviderError extends Error {
-  constructor(message, code = 'AI_SERVICE_ERROR') {
+  constructor(message, code = 'AI_SERVICE_ERROR', { retryAfterMs = null } = {}) {
     super(message);
     this.name = 'OpenRouterProviderError';
     this.code = code;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -63,7 +65,7 @@ export async function callOpenRouterTutor({
           { role: 'user', content: userInputPrompt },
         ],
         temperature: 0.2,
-        max_tokens: 1500,
+        max_tokens: 900,
         response_format: { type: 'json_object' },
       }),
       signal: controller.signal,
@@ -78,9 +80,15 @@ export async function callOpenRouterTutor({
         response.status === 402 ||
         /429|rate\s*limit|quota|credit/i.test(errMsg)
       ) {
+        const metadataHeaders = data?.error?.metadata?.headers || null;
+        const retryAfterMs = parseRetryAfterMs({
+          headers: metadataHeaders || response.headers,
+          errorMessage: errMsg,
+        });
         throw new OpenRouterProviderError(
           'OpenRouter rate limit or quota exceeded.',
-          'AI_QUOTA_EXCEEDED'
+          'AI_QUOTA_EXCEEDED',
+          { retryAfterMs }
         );
       }
       if (response.status === 401 || response.status === 403) {

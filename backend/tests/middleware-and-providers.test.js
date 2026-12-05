@@ -4,7 +4,7 @@ import { createApp } from '../src/app.js';
 import { createAiProvider } from '../src/ai/aiProvider.js';
 import { callGeminiTutor } from '../src/ai/geminiProvider.js';
 import { callOpenRouterTutor } from '../src/ai/openrouterProvider.js';
-import { KeyRotator } from '../src/ai/keyRotator.js';
+import { ProviderCircuitBreaker, parseRetryAfterMs } from '../src/ai/providerBreaker.js';
 import {
   detectLegitimateSolutionRequest,
   detectPromptInjection,
@@ -283,44 +283,72 @@ describe('Fallback Tutor Misconception & Turn Logic', () => {
   });
 });
 
-describe('Key Rotation & OpenRouter Failover', () => {
-  it('parses comma-separated Gemini and OpenRouter key lists without duplicates or placeholders', () => {
+describe('Provider Circuit Breaker, Retry-After & Failover', () => {
+  it('uses single primary key per provider and ignores placeholders', () => {
     const cfg = getEnvConfig({
-      GEMINI_API_KEY: 'gem-1',
-      GEMINI_API_KEYS: 'gem-1, gem-2, your_gemini_api_key_here',
-      OPENROUTER_API_KEY: 'or-1',
-      OPENROUTER_API_KEYS: 'or-2, or-1, your_openrouter_api_key_here',
+      GEMINI_API_KEY: 'your_gemini_api_key_here',
+      GEMINI_API_KEYS: 'gem-primary, gem-secondary',
+      OPENROUTER_API_KEY: 'or-primary',
     });
 
-    expect(cfg.geminiApiKeys).toEqual(['gem-1', 'gem-2']);
-    expect(cfg.openrouterApiKeys).toEqual(['or-2', 'or-1']);
+    expect(cfg.geminiApiKey).toBe('gem-primary');
+    expect(cfg.openrouterApiKey).toBe('or-primary');
+    expect(cfg.geminiModel).toBe('gemini-3.1-flash-lite');
     expect(cfg.isApiKeyConfigured).toBe(true);
   });
 
-  it('rotates keys round-robin, skips cooled-down keys, and recovers after cooldown expires', () => {
-    const rotator = new KeyRotator(['k0', 'k1', 'k2']);
-
-    expect(rotator.getRotationOrder(1000)).toEqual([0, 1, 2]);
-    expect(rotator.getRotationOrder(1000)).toEqual([1, 2, 0]);
-
-    rotator.markCooldown(1, 5000, 1000);
-    expect(rotator.getRotationOrder(2000)).toEqual([2, 0]);
-    expect(rotator.getStats(2000)).toEqual({
-      totalKeys: 3,
-      availableKeys: 2,
-      cooledDownKeys: 1,
-    });
-
-    // After cooldown expires at 6000ms
-    expect(rotator.getRotationOrder(6500)).toEqual([0, 1, 2]);
+  it('parses Retry-After seconds, X-RateLimit-Reset timestamps, and message retry delays', () => {
+    const now = 1_700_000_000_000;
+    expect(parseRetryAfterMs({ headers: { 'Retry-After': '45' }, now })).toBe(45_000);
+    expect(
+      parseRetryAfterMs({
+        headers: new Headers({ 'X-RateLimit-Reset': String(Math.floor((now + 90_000) / 1000)) }),
+        now,
+      })
+    ).toBeGreaterThanOrEqual(89_000);
+    expect(
+      parseRetryAfterMs({
+        errorMessage: '429 Rate limit exceeded. Please retry in 2m15s.',
+        now,
+      })
+    ).toBe(135_000);
   });
 
-  it('rotates across Gemini keys on 429 and fails over to OpenRouter before rule-based fallback', async () => {
+  it('opens provider circuit on 429 or transient threshold, skips during cooldown, and recovers via half-open', () => {
+    const breaker = new ProviderCircuitBreaker({
+      providers: ['gemini', 'openrouter'],
+      defaultCooldownMs: 60_000,
+      transientCooldownMs: 20_000,
+      failureThreshold: 2,
+    });
+
+    // 1st transient failure stays CLOSED
+    breaker.recordFailure('gemini', { code: 'AI_TIMEOUT', now: 1000 });
+    expect(breaker.canAttempt('gemini', 1000)).toBe(true);
+
+    // 2nd consecutive transient failure trips circuit OPEN
+    breaker.recordFailure('gemini', { code: 'AI_SERVICE_ERROR', now: 2000 });
+    expect(breaker.canAttempt('gemini', 3000)).toBe(false);
+
+    // After transient cooldown (20s), moves to HALF_OPEN and recovers on success
+    expect(breaker.canAttempt('gemini', 23_000)).toBe(true);
+    breaker.recordSuccess('gemini');
+    expect(breaker.getStatus(23_000).gemini.state).toBe('CLOSED');
+
+    // Immediate OPEN on 429 quota exceeded respecting Retry-After
+    breaker.recordFailure('openrouter', { code: 'AI_QUOTA_EXCEEDED', retryAfterMs: 45_000, now: 1000 });
+    expect(breaker.canAttempt('openrouter', 20_000)).toBe(false);
+    expect(breaker.canAttempt('openrouter', 47_000)).toBe(true);
+  });
+
+  it('skips rate-limited Gemini provider during cooldown, fails over to OpenRouter, then falls back cleanly', async () => {
     const cfg = getEnvConfig({
       NODE_ENV: 'test',
-      GEMINI_API_KEYS: 'gem-key-1, gem-key-2',
-      OPENROUTER_API_KEYS: 'or-key-1, or-key-2',
-      KEY_COOLDOWN_MS: '60000',
+      GEMINI_API_KEY: 'gem-key',
+      GEMINI_MODEL: 'gemini-3.1-flash-lite',
+      OPENROUTER_API_KEY: 'or-key',
+      OPENROUTER_MODEL: 'openrouter/free',
+      PROVIDER_COOLDOWN_MS: '60000',
     });
 
     const validResult = {
@@ -337,56 +365,50 @@ describe('Key Rotation & OpenRouter Failover', () => {
     const { GeminiProviderError } = await import('../src/ai/geminiProvider.js');
     const { OpenRouterProviderError } = await import('../src/ai/openrouterProvider.js');
 
-    // Case 1: gem-key-1 hits 429 -> rotates immediately to gem-key-2 -> succeeds via Gemini
     const geminiCaller = vi
       .fn()
-      .mockRejectedValueOnce(new GeminiProviderError('429', 'AI_QUOTA_EXCEEDED'))
-      .mockResolvedValueOnce(validResult);
-    const openrouterCaller = vi.fn();
+      .mockRejectedValue(
+        new GeminiProviderError('429', 'AI_QUOTA_EXCEEDED', { retryAfterMs: 60_000 })
+      );
+    const openrouterCaller = vi
+      .fn()
+      .mockResolvedValueOnce(validResult)
+      .mockRejectedValueOnce(
+        new OpenRouterProviderError('429', 'AI_QUOTA_EXCEEDED', { retryAfterMs: 60_000 })
+      );
 
-    const provider1 = createAiProvider({ config: cfg, geminiCaller, openrouterCaller });
-    const res1 = await provider1.evaluateTurn({
+    const provider = createAiProvider({ config: cfg, geminiCaller, openrouterCaller });
+
+    // Call 1: Gemini hits 429 -> trips breaker -> switches to OpenRouter -> succeeds
+    const res1 = await provider.evaluateTurn({
       sessionState: { turnCount: 0, hintCount: 0, clarificationUsed: false, demonstratedSkills: [], misconceptions: [], conversationHistory: [] },
       learnerInput: 'low=0, high=8',
     });
     expect(res1.providerMode).toBe('ai');
-    expect(res1.provider).toBe('gemini');
-    expect(geminiCaller).toHaveBeenCalledTimes(2);
-    expect(openrouterCaller).not.toHaveBeenCalled();
+    expect(res1.provider).toBe('openrouter');
+    expect(geminiCaller).toHaveBeenCalledTimes(1);
 
-    // Case 2: All Gemini keys hit 429 -> rotates to or-key-1 (429) -> or-key-2 succeeds via OpenRouter
-    const geminiAll429 = vi
-      .fn()
-      .mockRejectedValue(new GeminiProviderError('429', 'AI_QUOTA_EXCEEDED'));
-    const openrouterFailover = vi
-      .fn()
-      .mockRejectedValueOnce(new OpenRouterProviderError('429', 'AI_QUOTA_EXCEEDED'))
-      .mockResolvedValueOnce(validResult)
-      .mockRejectedValue(new OpenRouterProviderError('429', 'AI_QUOTA_EXCEEDED'));
-
-    const provider2 = createAiProvider({
-      config: cfg,
-      geminiCaller: geminiAll429,
-      openrouterCaller: openrouterFailover,
-    });
-    const res2 = await provider2.evaluateTurn({
+    // Call 2: Gemini is skipped (cooldown active!), OpenRouter hits 429 -> falls back to rule-based
+    const res2 = await provider.evaluateTurn({
       sessionState: { turnCount: 0, hintCount: 0, clarificationUsed: false, demonstratedSkills: [], misconceptions: [], conversationHistory: [] },
       learnerInput: 'low=0, high=8',
     });
-    expect(res2.providerMode).toBe('ai');
-    expect(res2.provider).toBe('openrouter');
-    expect(openrouterFailover).toHaveBeenCalledTimes(2);
+    expect(geminiCaller).toHaveBeenCalledTimes(1); // Skipped without calling Gemini!
+    expect(openrouterCaller).toHaveBeenCalledTimes(2);
+    expect(res2.providerMode).toBe('fallback');
+    expect(res2.fallbackReason).toBe('AI_QUOTA_EXCEEDED');
 
-    // Case 3: All Gemini and OpenRouter keys are cooled down -> falls back to rule-based fallback
-    const res3 = await provider2.evaluateTurn({
+    // Call 3: Both providers in cooldown -> immediately uses fallback with zero external calls
+    const res3 = await provider.evaluateTurn({
       sessionState: { turnCount: 0, hintCount: 0, clarificationUsed: false, demonstratedSkills: [], misconceptions: [], conversationHistory: [] },
       learnerInput: 'low=0, high=8',
     });
+    expect(geminiCaller).toHaveBeenCalledTimes(1);
+    expect(openrouterCaller).toHaveBeenCalledTimes(2);
     expect(res3.providerMode).toBe('fallback');
-    expect(res3.fallbackReason).toBe('AI_QUOTA_EXCEEDED');
   });
 
-  it('callOpenRouterTutor parses valid JSON and maps 429 and malformed output errors', async () => {
+  it('callOpenRouterTutor parses valid JSON and captures Retry-After on 429', async () => {
     const validPayload = {
       inputType: 'attempt',
       evaluation: 'partial',
@@ -417,6 +439,7 @@ describe('Key Rotation & OpenRouter Failover', () => {
     const rateLimitFetch = vi.fn().mockResolvedValue({
       ok: false,
       status: 429,
+      headers: new Headers({ 'Retry-After': '30' }),
       json: async () => ({ error: { message: 'Rate limit exceeded' } }),
     });
     await expect(
@@ -427,7 +450,7 @@ describe('Key Rotation & OpenRouter Failover', () => {
         userInputPrompt: 'usr',
         fetchImpl: rateLimitFetch,
       })
-    ).rejects.toMatchObject({ code: 'AI_QUOTA_EXCEEDED' });
+    ).rejects.toMatchObject({ code: 'AI_QUOTA_EXCEEDED', retryAfterMs: 30_000 });
 
     const badJsonFetch = vi.fn().mockResolvedValue({
       ok: true,

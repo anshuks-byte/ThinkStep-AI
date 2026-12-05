@@ -1,15 +1,31 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, Pause, RotateCcw } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { ArrayDisplay } from './ArrayDisplay.jsx';
 
 export function SolutionVisualizer({ solution, arrayValues = [] }) {
   const iterations = solution?.iterations || [];
   const [stepIndex, setStepIndex] = useState(0);
+  const [isReplaying, setIsReplaying] = useState(false);
   const tableCaptionId = useId();
 
   useEffect(() => {
     setStepIndex(0);
+    setIsReplaying(false);
   }, [solution]);
+
+  useEffect(() => {
+    if (!isReplaying || iterations.length === 0) {
+      return undefined;
+    }
+    if (stepIndex >= iterations.length - 1) {
+      setIsReplaying(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setStepIndex((prev) => Math.min(iterations.length - 1, prev + 1));
+    }, 1100);
+    return () => clearTimeout(timer);
+  }, [isReplaying, stepIndex, iterations.length]);
 
   if (!solution || iterations.length === 0) {
     return null;
@@ -19,6 +35,25 @@ export function SolutionVisualizer({ solution, arrayValues = [] }) {
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === iterations.length - 1;
   const isFoundStep = current.midValue === solution.target;
+
+  const handlePrevious = () => {
+    setIsReplaying(false);
+    setStepIndex((prev) => Math.max(0, prev - 1));
+  };
+
+  const handleNext = () => {
+    setIsReplaying(false);
+    setStepIndex((prev) => Math.min(iterations.length - 1, prev + 1));
+  };
+
+  const handleReplayToggle = () => {
+    if (isReplaying) {
+      setIsReplaying(false);
+      return;
+    }
+    setStepIndex(0);
+    setIsReplaying(true);
+  };
 
   return (
     <section
@@ -41,7 +76,7 @@ export function SolutionVisualizer({ solution, arrayValues = [] }) {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setStepIndex((prev) => Math.max(0, prev - 1))}
+            onClick={handlePrevious}
             disabled={isFirst}
             className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-[#0F172A] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
@@ -55,7 +90,7 @@ export function SolutionVisualizer({ solution, arrayValues = [] }) {
 
           <button
             type="button"
-            onClick={() => setStepIndex((prev) => Math.min(iterations.length - 1, prev + 1))}
+            onClick={handleNext}
             disabled={isLast}
             className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-[#0F172A] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
@@ -65,11 +100,20 @@ export function SolutionVisualizer({ solution, arrayValues = [] }) {
 
           <button
             type="button"
-            onClick={() => setStepIndex(0)}
+            onClick={handleReplayToggle}
             className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-[#4F46E5] dark:text-[#818CF8] hover:bg-indigo-50 dark:hover:bg-slate-700 cursor-pointer"
           >
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            Replay
+            {isReplaying ? (
+              <>
+                <Pause className="h-3 w-3" aria-hidden="true" />
+                Pause
+              </>
+            ) : (
+              <>
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Replay
+              </>
+            )}
           </button>
         </div>
       </div>

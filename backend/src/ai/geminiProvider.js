@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { AI_RESPONSE_JSON_SCHEMA, aiResponseSchema } from '../prompts/tutorPrompt.js';
+import { parseRetryAfterMs } from './providerBreaker.js';
 
 function extractTextFromInteraction(interaction) {
   if (!interaction) {
@@ -37,10 +38,11 @@ function parseJsonSafely(rawText) {
 }
 
 export class GeminiProviderError extends Error {
-  constructor(message, code = 'GEMINI_PROVIDER_ERROR') {
+  constructor(message, code = 'GEMINI_PROVIDER_ERROR', { retryAfterMs = null } = {}) {
     super(message);
     this.name = 'GeminiProviderError';
     this.code = code;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -83,7 +85,7 @@ export async function callGeminiTutor({
         },
         generation_config: {
           temperature: 0.2,
-          max_output_tokens: 700,
+          max_output_tokens: 550,
         },
       },
       { timeout: timeoutMs, maxRetries: 0 }
@@ -118,8 +120,12 @@ export async function callGeminiTutor({
     }
     const status = error?.status || error?.statusCode;
     const message = error?.message || '';
+    const headers = error?.headers || error?.response?.headers || null;
     if (status === 429 || /429|rate\s*limit|quota|resource_exhausted/i.test(message)) {
-      throw new GeminiProviderError('Gemini quota or rate limit exceeded.', 'AI_QUOTA_EXCEEDED');
+      const retryAfterMs = parseRetryAfterMs({ headers, errorMessage: message });
+      throw new GeminiProviderError('Gemini quota or rate limit exceeded.', 'AI_QUOTA_EXCEEDED', {
+        retryAfterMs,
+      });
     }
     if (status === 401 || status === 403) {
       throw new GeminiProviderError('Gemini API key rejected.', 'AI_AUTH_ERROR');

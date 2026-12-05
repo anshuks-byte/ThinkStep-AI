@@ -134,7 +134,7 @@ export function TutorPanel({
           onSubmit={onSubmitMessage}
           onShowSolution={onShowSolution}
           isSubmitting={isSubmitting}
-          isCompleted={isCompleted}
+          isCompleted={isCompleted || Boolean(actionError?.canStartNewRun)}
           turnCount={session?.turnCount ?? 0}
         />
       ) : (

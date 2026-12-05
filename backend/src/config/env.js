@@ -1,4 +1,4 @@
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
 const DEFAULT_PROVIDER_ORDER = ['gemini', 'openrouter'];
 
@@ -15,25 +15,19 @@ function parsePositiveInt(value, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function parseApiKeyList(...rawValues) {
-  const seen = new Set();
-  const keys = [];
-
-  for (const raw of rawValues) {
+function parseSingleApiKey(primaryValue, fallbackListValue) {
+  for (const raw of [primaryValue, fallbackListValue]) {
     if (typeof raw !== 'string') {
       continue;
     }
     for (const part of raw.split(',')) {
       const trimmed = part.trim();
-      if (!trimmed || PLACEHOLDER_API_KEYS.has(trimmed.toLowerCase()) || seen.has(trimmed)) {
-        continue;
+      if (trimmed && !PLACEHOLDER_API_KEYS.has(trimmed.toLowerCase())) {
+        return trimmed;
       }
-      seen.add(trimmed);
-      keys.push(trimmed);
     }
   }
-
-  return keys;
+  return null;
 }
 
 function parseProviderOrder(rawOrder) {
@@ -49,11 +43,11 @@ function parseProviderOrder(rawOrder) {
 }
 
 export function getEnvConfig(env = process.env) {
-  const geminiApiKeys = parseApiKeyList(env.GEMINI_API_KEYS, env.GEMINI_API_KEY);
-  const openrouterApiKeys = parseApiKeyList(env.OPENROUTER_API_KEYS, env.OPENROUTER_API_KEY);
+  const geminiApiKey = parseSingleApiKey(env.GEMINI_API_KEY, env.GEMINI_API_KEYS);
+  const openrouterApiKey = parseSingleApiKey(env.OPENROUTER_API_KEY, env.OPENROUTER_API_KEYS);
 
-  const isGeminiConfigured = geminiApiKeys.length > 0;
-  const isOpenRouterConfigured = openrouterApiKeys.length > 0;
+  const isGeminiConfigured = Boolean(geminiApiKey);
+  const isOpenRouterConfigured = Boolean(openrouterApiKey);
   const isApiKeyConfigured = isGeminiConfigured || isOpenRouterConfigured;
 
   const allowedOrigins = (env.CLIENT_URL || 'http://localhost:5173')
@@ -65,17 +59,20 @@ export function getEnvConfig(env = process.env) {
     nodeEnv: env.NODE_ENV || 'development',
     port: parsePositiveInt(env.PORT, 5001),
     allowedOrigins,
-    geminiApiKey: geminiApiKeys[0] || null,
-    geminiApiKeys,
+    geminiApiKey,
     isGeminiConfigured,
     geminiModel: (env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL,
-    openrouterApiKey: openrouterApiKeys[0] || null,
-    openrouterApiKeys,
+    openrouterApiKey,
     isOpenRouterConfigured,
     openrouterModel:
       (env.OPENROUTER_MODEL || DEFAULT_OPENROUTER_MODEL).trim() || DEFAULT_OPENROUTER_MODEL,
     providerOrder: parseProviderOrder(env.AI_PROVIDER_ORDER),
-    keyCooldownMs: parsePositiveInt(env.KEY_COOLDOWN_MS, 60000),
+    providerCooldownMs: parsePositiveInt(
+      env.PROVIDER_COOLDOWN_MS || env.KEY_COOLDOWN_MS,
+      60000
+    ),
+    transientCooldownMs: parsePositiveInt(env.TRANSIENT_COOLDOWN_MS, 30000),
+    circuitFailureThreshold: parsePositiveInt(env.CIRCUIT_FAILURE_THRESHOLD, 2),
     isApiKeyConfigured,
     geminiTimeoutMs: parsePositiveInt(env.GEMINI_TIMEOUT_MS, 15000),
     openrouterTimeoutMs: parsePositiveInt(env.OPENROUTER_TIMEOUT_MS, 25000),
